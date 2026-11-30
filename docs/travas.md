@@ -8,9 +8,9 @@ linha aqui dizendo qual garantia a cobre.
 Medido em 29/10/2026 retirando cada trava numa cópia do commit e rodando o arquivo de disputa 5 vezes (receita
 em T14). "Detectada" quer dizer que o teste falhou em todas as repetições sem a trava.
 
-Os testes de `tests/test_travas_postgres.py` seguem um padrão: uma "primeira operação" muda o estado e fica aberta
-(sem confirmar); a operação testada precisa esperar por ela e então enxergar o estado confirmado. Não dependem de
-sorte de tempo.
+Os testes determinísticos de disputa mantêm a primeira transação aberta e consultam `pg_blocking_pids` até confirmar
+que o backend da segunda chamada está bloqueado pelo backend da primeira. A primeira transação é liberada em
+`finally`; o prazo é só um limite para detectar falha, não a evidência de que a segunda chamada chegou à trava.
 
 | Trava | Protege | Cobertura |
 |---|---|---|

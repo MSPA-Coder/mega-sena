@@ -1,15 +1,16 @@
 """Travas de banco: cada teste segura o estado em outra transação.
 
-Padrão: a "primeira operação" muda o estado e fica aberta (sem confirmar). A operação testada precisa
-esperar por ela e então enxergar o estado confirmado. Sem a trava, a operação testada decide com o
-estado antigo (ou tenta gravar o mesmo registro) e o resultado é errado. Não depende de sorte de
-tempo: a primeira operação só libera quando a segunda já esperou ou terminou.
+Padrão: a "primeira operação" muda o estado e fica aberta (sem confirmar). O teste
+identifica os backends das operações e só libera a primeira transação depois de
+observar no PostgreSQL que a segunda está bloqueada por ela. Sem a trava, a
+operação testada decide com o estado antigo ou tenta gravar o mesmo registro.
 """
 
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from io import BytesIO
 from threading import Event
+from time import monotonic, sleep
 
 import pytest
 from openpyxl import Workbook
@@ -72,11 +73,14 @@ def dono_id(aplicacao):
 def _com_primeira_operacao_aberta(aplicacao, testada, mexer_no_estado):
     """Roda `testada` enquanto `mexer_no_estado()` segura o estado; devolve (resultado, erro) da testada."""
     preparada, liberar = Event(), Event()
+    segunda_iniciada, segunda_finalizada = Event(), Event()
+    backends = {}
 
     def primeira():
         with aplicacao.app_context():
             try:
                 mexer_no_estado()
+                backends["primeira"] = db.session.execute(text("SELECT pg_backend_pid()")).scalar_one()
                 preparada.set()
                 assert liberar.wait(timeout=10)
                 db.session.commit()
@@ -86,6 +90,8 @@ def _com_primeira_operacao_aberta(aplicacao, testada, mexer_no_estado):
     def segunda():
         with aplicacao.app_context():
             try:
+                backends["segunda"] = db.session.execute(text("SELECT pg_backend_pid()")).scalar_one()
+                segunda_iniciada.set()
                 resultado = testada()
                 db.session.commit()
                 return resultado, None
@@ -93,15 +99,34 @@ def _com_primeira_operacao_aberta(aplicacao, testada, mexer_no_estado):
                 db.session.rollback()
                 return None, erro
             finally:
+                segunda_finalizada.set()
                 db.session.remove()
+
+    def segunda_esta_bloqueada() -> bool:
+        prazo = monotonic() + 10
+        with aplicacao.app_context(), db.engine.connect() as monitor:
+            while monotonic() < prazo:
+                if segunda_finalizada.is_set():
+                    return False
+                bloqueadores = monitor.execute(
+                    text("SELECT pg_blocking_pids(:pid)"), {"pid": backends["segunda"]}
+                ).scalar_one()
+                if backends["primeira"] in bloqueadores:
+                    return True
+                sleep(0.01)
+        return False
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         a = pool.submit(primeira)
         assert preparada.wait(timeout=10)
         b = pool.submit(segunda)
-        # Com a trava a segunda continua esperando; sem ela já terminou.
-        wait([b], timeout=1.5)
-        liberar.set()
+        try:
+            assert segunda_iniciada.wait(timeout=10)
+            # Confirma no PostgreSQL que a segunda sessão espera pela primeira;
+            # tempo decorrido sozinho não prova que ela chegou à trava.
+            assert segunda_esta_bloqueada()
+        finally:
+            liberar.set()
         a.result(timeout=10)
         return b.result(timeout=20)
 

@@ -1,7 +1,8 @@
 """PostgreSQL real: falha do driver de auditoria não deixa sucesso parcial."""
 
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Event
+from time import monotonic, sleep
 from uuid import uuid4
 
 import pytest
@@ -271,6 +272,8 @@ def test_segunda_confirmacao_com_o_mesmo_token_espera_a_primeira_terminar(databa
     application, admin, _ = database
     token = str(uuid4())
     preparada, liberar = Event(), Event()
+    segunda_iniciada, segunda_finalizada = Event(), Event()
+    backends = {}
 
     def primeira():
         with application.app_context():
@@ -278,23 +281,46 @@ def test_segunda_confirmacao_com_o_mesmo_token_espera_a_primeira_terminar(databa
             for aposta in apostas:
                 aposta.contest = 10
             stage_bet_batch(apostas, token, admin.id)
+            backends["primeira"] = db.session.execute(text("SELECT pg_backend_pid()")).scalar_one()
             preparada.set()
             assert liberar.wait(timeout=10)
             db.session.commit()
 
     def segunda():
         with application.app_context():
-            return bets.confirm_generated_bets(
-                6, [BET], audit=AuditContext(admin.id), contest=10, token=token
-            )
+            try:
+                backends["segunda"] = db.session.execute(text("SELECT pg_backend_pid()")).scalar_one()
+                segunda_iniciada.set()
+                return bets.confirm_generated_bets(
+                    6, [BET], audit=AuditContext(admin.id), contest=10, token=token
+                )
+            finally:
+                segunda_finalizada.set()
+
+    def segunda_esta_bloqueada() -> bool:
+        prazo = monotonic() + 10
+        with application.app_context(), db.engine.connect() as monitor:
+            while monotonic() < prazo:
+                if segunda_finalizada.is_set():
+                    return False
+                bloqueadores = monitor.execute(
+                    text("SELECT pg_blocking_pids(:pid)"), {"pid": backends["segunda"]}
+                ).scalar_one()
+                if backends["primeira"] in bloqueadores:
+                    return True
+                sleep(0.01)
+        return False
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         a = executor.submit(primeira)
         assert preparada.wait(timeout=10)
         b = executor.submit(segunda)
-        # Com a trava a segunda continua bloqueada até aqui; sem ela já terminou.
-        wait([b], timeout=1.5)
-        liberar.set()
+        try:
+            assert segunda_iniciada.wait(timeout=10)
+            # Confirma no PostgreSQL que a sessão aguarda a transação da primeira.
+            assert segunda_esta_bloqueada()
+        finally:
+            liberar.set()
         a.result(timeout=10)
         resultado = b.result(timeout=10)
     assert resultado.replayed
