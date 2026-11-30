@@ -86,14 +86,13 @@ monta o código do host.
 ## Validação
 
 ```powershell
-docker compose --env-file .env.docker -f compose.yaml --profile quality run --build --rm quality
+.\scripts\quality.ps1
 ```
 
-`--build` mantém a validação explícita e reproduzível: o serviço `quality` não
-monta o código do host; Compose reconstrói a imagem com o código atual, com
-cache, antes dos testes.
+O script serializa as chamadas e executa o serviço `quality` com `--build`.
+O Compose reconstrói a imagem com o código do checkout antes dos testes.
 
-Esse estágio executa Ruff e pytest. Mudanças relevantes também exigem percorrer
+Esse estágio executa Ruff, mypy e pytest. Mudanças relevantes também exigem percorrer
 manualmente o fluxo afetado; alterações persistentes exigem backup e validação
 das migrations em PostgreSQL vazio.
 
