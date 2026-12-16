@@ -27,9 +27,7 @@ mudança nasce na máquina de desenvolvimento, passa pelo GitHub e chega ao VPS
 por `~/deploy.sh megasena`. Não edite, commite nem faça merge no servidor. A
 deploy key é somente leitura e o script recusa uma árvore suja.
 
-Publique com commit direto no `main` e `git push`, depois da verificação
-completa na máquina; não há PR nem espera de CI, que roda depois do push só
-como aviso.
+Valide localmente, abra um PR e aguarde a CI passar antes do merge.
 
 Os dados vivem no volume Docker `mega-sena_postgres_data`, fora do checkout.
 `.secrets/` também não é versionado e precisa ser preservado ou restaurado em um
