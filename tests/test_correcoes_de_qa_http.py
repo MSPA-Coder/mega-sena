@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from datetime import date
+from uuid import uuid4
 
 import pytest
 
@@ -15,7 +16,7 @@ from app.accounts import service as contas
 from app.bets import service as geracao
 from app.bets.criteria import GENERATION_LIMITS
 from app.extensions import db
-from app.models import AuditEvent, Draw, GeneratedBet, User
+from app.models import AuditEvent, BetConfirmation, Draw, GeneratedBet, User
 
 pytestmark = pytest.mark.banco
 
@@ -53,6 +54,7 @@ def logado(app_com_banco):
         db.session.rollback()
         # Toda aposta é de uma conta (ADR 0004), e a conta não sai com apostas.
         GeneratedBet.query.filter_by(owner_id=user_id).delete()
+        BetConfirmation.query.filter_by(actor_id=user_id).delete()
         AuditEvent.query.filter_by(actor_user_id=user_id).delete()
         db.session.delete(db.session.get(User, user_id))
         db.session.commit()
@@ -69,7 +71,8 @@ def test_fechamento_de_dez_dezenas_grava_as_210_apostas(app_com_banco, logado):
         "/bets",
         data={
             "action": "save_closure",
-            "confirmation_token": "eb763797-2b9b-46f5-9179-556f0dad6d1f",
+            # A confirmação sobrevive às apostas. Cada execução é um novo envio.
+            "confirmation_token": str(uuid4()),
             "contest": "9999",
             "closure_numbers": "01 05 10 15 20 25 30 35 40 45",
             "csrf_token": token,
